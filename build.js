@@ -48,6 +48,8 @@ async function copyAssets(){
 }
 
 async function generatePDF() {
+    await installFontsLocally();
+
     const temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-print-'));
     try {
         const printHtmlPath = path.join(temporaryDirectory, 'index.html');
@@ -78,6 +80,17 @@ async function generatePDF() {
         console.log('saved PDF to ' + PDF_OUTPUT_PATH);
     } finally {
         await fs.rm(temporaryDirectory, { recursive: true, force: true, maxRetries: 10 });
+    }
+}
+
+async function installFontsLocally() {
+    if(os.platform() === 'linux') {
+        const fontPath = path.join(SOURCE_DIRECTORY, 'assets', 'fonts')
+        const installPath = path.join(os.homedir(), '.fonts', 'truetype');
+        if(!fs.existsSync(installPath)) {
+            await fs.mkdir(installPath, {recursive:true});
+        }
+        await fs.copy(fontPath, installPath);
     }
 }
 

@@ -1,0 +1,45 @@
+pipeline {
+    agent {
+        label 'cv'
+    }
+
+    options {
+        disableConcurrentBuilds()
+        skipDefaultCheckout(true)
+    }
+
+    stages {
+        stage('Package') {
+            steps {
+                cleanWs()
+                checkout scm
+                sh label: 'Package site', script: '''
+                    set -eu
+                    archive=curriculum-vitae-$BUILD_NUMBER.tgz
+                    site_directory=/var/curriculum-vitae/site
+                    if [ -z "$(find "$site_directory" -type f -print -quit)" ]; then
+                        echo "No generated files found in $site_directory" >&2
+                        exit 1
+                    fi
+                    tar -C "$site_directory" -czvf $archive .
+                '''
+            }
+        }
+        stage('Deploy') {
+            steps {
+                sshagent(credentials: ['summerhouse-software-hosting-key']) {
+                    withCredentials([file(credentialsId: 'known-hosts', variable: 'KNOWN_HOSTS')]) {
+                        sh label: 'Publish site', script: '''
+                            set -eu
+                            host=summerho@summerhousesoftware.co.uk
+                            archive=curriculum-vitae-$BUILD_NUMBER.tgz
+
+                            scp -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$KNOWN_HOSTS" "$archive" cv-deploy.sh "$host:"
+                            ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$KNOWN_HOSTS" "$host" "chmod +x cv-deploy.sh && ./cv-deploy.sh $archive"
+                        '''
+                    }
+                }
+            }
+        }
+    }
+}

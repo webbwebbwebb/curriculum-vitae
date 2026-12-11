@@ -1,20 +1,47 @@
-
 .print-break {
-	display: none;
+    display: none;
 }
 
-@media print {	
+.print-last-page {
+    display: contents;
+}
 
-	html {
-		zoom: 0.9
+@media print {
+    @page {
+        size: A4 portrait;
+        margin: 1cm 1cm 0;
     }
 
-	.print-break {
-		display: block;
-		page-break-before: always;
+    html {
+        --print-zoom: 0.9;
+        zoom: var(--print-zoom);
     }
-    
+
+    html,
+    body {
+        padding-bottom: 0;
+    }
+
+    .print-break {
+        display: block;
+    }
+
     .no-print {
         display: none;
+    }
+
+    .print-last-page {
+        break-before: page;
+        display: flow-root;
+        position: relative;
+        box-sizing: border-box;
+        padding-bottom: 2em;
+        /* A4 height minus the 10 mm top margin and 1 mm rounding allowance. */
+        min-height: calc((297mm - 10mm - 1mm) / var(--print-zoom));
+    }
+
+    .print-last-page > footer {
+        position: absolute;
+        inset: auto 0 0;
     }
 }

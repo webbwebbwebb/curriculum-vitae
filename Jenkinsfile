@@ -23,11 +23,11 @@ pipeline {
                         npm --version
                         rm -f curriculum-vitae-*.tgz
                         npm install
-                        npm run-script build
+                        CHROMIUM_NO_SANDBOX=1 npm run-script build
                     '''
                 sh label: 'Copy site',
                    script: '''
-                        rsync --recursive --delete-after $WORKSPACE/dist/ /var/curriculum-vitae/site
+                        rsync --recursive --delete-after "$WORKSPACE/dist/" /var/curriculum-vitae/site
                     '''
             }
         }

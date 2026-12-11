@@ -1,9 +1,11 @@
-const pdf = require('html-pdf');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
+const { setTimeout: delay } = require('timers/promises');
+const { pathToFileURL } = require('url');
 const path = require('path');
 const { marked } = require('marked');
 const fs = require('fs-extra');
 const os = require('os');
-const exiftool = require('node-exiftool');
 const exiftoolBinary = require('dist-exiftool');
 
 const CONTENT_PLACEHOLDER = '[!!CONTENT_HERE!!]';
@@ -12,17 +14,6 @@ const OUTPUT_DIRECTORY = 'dist/';
 const HTML_OUTPUT_PATH = OUTPUT_DIRECTORY + 'index.html';
 
 const PDF_OUTPUT_PATH = OUTPUT_DIRECTORY + 'mjwcv.pdf';
-const PDF_OPTIONS = { 
-    localUrlAccess: true,
-    format: 'A4',
-    orientation: 'portrait',
-    border: {
-        top: '1cm',
-        right: '1cm',
-        bottom: 0,
-        left: '1cm'
-        }
-};
 const PDF_METADATA = {
     Title: 'Curriculum Vitae - Mark Webb',
     Author: 'Mark Webb (mark@summerhousesoftware.co.uk)',
@@ -41,7 +32,10 @@ async function generateHtml() {
     const markdownContent = await fs.readFile(SOURCE_DIRECTORY + 'index.content.md', {encoding:'utf8'});
     const htmlContent = marked(markdownContent);
     const htmlTemplate = await fs.readFile(SOURCE_DIRECTORY + 'index.template.html', {encoding:'utf8'});
-    const htmlOutput = htmlTemplate.replace(CONTENT_PLACEHOLDER, htmlContent);
+    const htmlOutput = htmlTemplate
+        .replace(CONTENT_PLACEHOLDER, () => htmlContent)
+        .replace('<h2 class="print-break">', '<section class="print-last-page"><h2 class="print-break">')
+        .replace('</footer>', '</footer></section>');
     await fs.writeFile(HTML_OUTPUT_PATH, htmlOutput);
     console.log('saved ' + HTML_OUTPUT_PATH);
 }
@@ -54,51 +48,67 @@ async function copyAssets(){
 }
 
 async function generatePDF() {
+    const temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-print-'));
+    try {
+        const printHtmlPath = path.join(temporaryDirectory, 'index.html');
+        const temporaryPdfPath = path.join(temporaryDirectory, 'mjwcv.pdf');
+        const assetsUrl = pathToFileURL(path.resolve(OUTPUT_DIRECTORY, 'assets') + path.sep).href;
+        const html = await fs.readFile(HTML_OUTPUT_PATH, 'utf8');
+        const printHtml = html
+            .replace(/(href|src)="\/assets\//g, '$1="' + assetsUrl)
+            .replace(assetsUrl + 'print.css', assetsUrl + 'print-pdf.css');
+        await fs.writeFile(printHtmlPath, printHtml);
 
-    await installFontsLocally()
-
-    let html = await fs.readFile(HTML_OUTPUT_PATH, {encoding:'utf8'})
-
-    let htmlWithAbsolutePaths = html
-        .replace(/href="\/assets\//g, 'href="file:///' + path.join(__dirname, OUTPUT_DIRECTORY, 'assets/'))
-        .replace('assets/print.css', 'assets/print-pdf.css');
-
-    const pdfResource = await new Promise((resolve, reject) => {
-        pdf.create(htmlWithAbsolutePaths, PDF_OPTIONS)
-           .toFile(PDF_OUTPUT_PATH, (err, res) => {
-               if(err) {
-                   reject(err);
-                } else {
-                    resolve(res);
-                }
-        })
-    });
-
-    console.log('saved PDF to ' + pdfResource.filename);
-
-    await updateMetadata(pdfResource.filename, PDF_METADATA);
+        const browser = process.env.CHROMIUM_BIN || 'chromium';
+        const args = [
+            '--headless',
+            '--no-pdf-header-footer',
+            '--allow-file-access-from-files',
+            '--user-data-dir=' + path.join(temporaryDirectory, 'profile'),
+            '--print-to-pdf=' + temporaryPdfPath,
+            pathToFileURL(printHtmlPath).href
+        ];
+        if (process.env.CHROMIUM_NO_SANDBOX === '1') {
+            args.unshift('--no-sandbox');
+        }
+        await promisify(execFile)(browser, args, { timeout: 60000 });
+        await waitForPdf(temporaryPdfPath);
+        await updateMetadata(temporaryPdfPath, PDF_METADATA);
+        await fs.move(temporaryPdfPath, PDF_OUTPUT_PATH);
+        console.log('saved PDF to ' + PDF_OUTPUT_PATH);
+    } finally {
+        await fs.rm(temporaryDirectory, { recursive: true, force: true, maxRetries: 10 });
+    }
 }
 
-async function installFontsLocally() {
-    if(os.platform() === 'linux') {
-        const fontPath = path.join(SOURCE_DIRECTORY, 'assets', 'fonts')
-        const installPath = path.join(os.homedir(), '.fonts', 'truetype');
-        if(!fs.existsSync(installPath)) {
-            await fs.mkdir(installPath, {recursive:true});
+async function waitForPdf(filePath) {
+    // On Windows the browser launcher can exit before Chromium writes the PDF.
+    const deadline = Date.now() + (process.platform === 'win32' ? 15000 : 0);
+    do {
+        const pdf = await fs.readFile(filePath).catch(error => {
+            if (error.code !== 'ENOENT') {
+                throw error;
+            }
+        });
+        if (pdf && pdf.subarray(0, 5).toString() === '%PDF-' &&
+            pdf.subarray(-32).toString().trimEnd().endsWith('%%EOF')) {
+            return;
         }
-        await fs.copy(fontPath, installPath);
-    }
+        if (Date.now() < deadline) {
+            await delay(100);
+        }
+    } while (Date.now() < deadline);
+    throw new Error('Chromium did not produce a complete PDF');
 }
 
 async function updateMetadata(filePath, metadata) {
-    const exiftoolProcess = new exiftool.ExiftoolProcess(exiftoolBinary);
-    await exiftoolProcess.open();
-    try {
-        await exiftoolProcess.writeMetadata(filePath, metadata, ['overwrite_original', 'codedcharacterset=utf8']);
-        console.log(`updated metadata for ${filePath}`);
-    } finally {
-        await exiftoolProcess.close();
-    }
+    const tags = Object.entries(metadata).map(([tag, value]) => '-' + tag + '=' + value);
+    const env = { ...process.env, LC_ALL: 'C' };
+    await promisify(execFile)(exiftoolBinary, ['-overwrite_original', ...tags, filePath], {
+        env,
+        timeout: 30000
+    });
+    console.log('updated metadata for ' + filePath);
 }
 
 async function build() {
@@ -117,5 +127,6 @@ async function build() {
         await build();
     } catch (ex) {
         console.error(ex);
+        process.exitCode = 1;
     }
 })();

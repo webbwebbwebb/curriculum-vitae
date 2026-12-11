@@ -29,13 +29,11 @@
   "devDependencies": {
     "concurrently": "^5.2.0",
     "fs-extra": "^10.1.0",
-    "html-pdf": "^3.0.1",
     "http-server": "^14.1.1",
     "marked": "^4.0.10",
     "npm-watch": "^0.11.0"
   },
   "dependencies": {
-    "dist-exiftool": "^10.53.0",
-    "node-exiftool": "^2.3.0"
+    "dist-exiftool": "^10.53.0"
   }
 }
